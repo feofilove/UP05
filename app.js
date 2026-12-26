@@ -1,11 +1,21 @@
 (function () {
   'use strict';
 
-  // Определяем API так же, как в React-версии.
-  // Для локального запуска на 127.0.0.1 — http://localhost:4173/api
-  // Для продакшена — /api
-  var isLocal = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
-  var API = isLocal ? 'http://localhost:4173/api' : '/api';
+  // Пароль для входа в админку. Поменяйте на свой.
+  var ADMIN_PASSWORD = 'admin';
+
+  var STORAGE_KEY = 'sweet-omsk-leads';
+  var AUTH_KEY = 'sweet-omsk-admin';
+
+  // ---------- Хранилище заявок (localStorage) ----------
+  function loadLeads() {
+    try {
+      return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+    } catch (e) { return []; }
+  }
+  function saveLeads(list) {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+  }
 
   // ============================================================
   // ФОРМА ЗАЯВКИ
@@ -19,9 +29,12 @@
     statusEl.textContent = msg;
     statusEl.className = ok ? 'form-success' : 'form-error';
   }
-  function hideStatus() { statusEl.hidden = true; statusEl.textContent = ''; }
+  function hideStatus() {
+    statusEl.hidden = true;
+    statusEl.textContent = '';
+  }
 
-  form.addEventListener('submit', async function (e) {
+  form.addEventListener('submit', function (e) {
     e.preventDefault();
     hideStatus();
 
@@ -31,34 +44,22 @@
       return;
     }
 
-    var payload = {
+    var lead = {
+      id: Date.now() + '-' + Math.random().toString(36).slice(2, 8),
       name: form.elements.name.value.trim(),
       phone: form.elements.phone.value.trim(),
       occasion: form.elements.occasion.value,
       budget: form.elements.budget.value,
       note: form.elements.note.value.trim(),
+      created_at: new Date().toISOString()
     };
 
-    submitBtn.disabled = true;
-    submitBtn.textContent = 'Отправляем…';
+    var list = loadLeads();
+    list.unshift(lead);
+    saveLeads(list);
 
-    try {
-      var r = await fetch(API + '/leads', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      var data = await r.json().catch(function () { return {}; });
-      if (!r.ok) throw new Error(data.error || 'Не удалось отправить заявку');
-
-      showStatus('Спасибо. Мы получили заявку и скоро свяжемся с вами.', true);
-      form.reset();
-    } catch (err) {
-      showStatus((err && err.message ? err.message : 'Ошибка') + '. Проверьте, запущен ли сервер приложения.', false);
-    } finally {
-      submitBtn.disabled = false;
-      submitBtn.textContent = 'Получить подборку →';
-    }
+    showStatus('Спасибо. Мы получили заявку и скоро свяжемся с вами.', true);
+    form.reset();
   });
 
   // ============================================================
@@ -75,7 +76,6 @@
   var queryInput = document.getElementById('admin-query');
   var exportBtn = document.getElementById('admin-export');
   var logoutBtn = document.getElementById('admin-logout');
-  var adminError = document.getElementById('admin-error');
   var kpiTotal = document.getElementById('kpi-total');
   var kpiToday = document.getElementById('kpi-today');
   var kpiBudget = document.getElementById('kpi-budget');
@@ -84,71 +84,47 @@
   var leadTbody = document.getElementById('lead-tbody');
   var leadEmpty = document.getElementById('lead-empty');
 
-  var TOKEN_KEY = 'sweet-omsk-admin';
-  var token = sessionStorage.getItem(TOKEN_KEY) || '';
-  var leadsCache = [];
-
-  function showAdminError(msg) {
-    adminError.hidden = false;
-    adminError.textContent = msg;
-  }
-  function clearAdminError() {
-    adminError.hidden = true;
-    adminError.textContent = '';
-  }
-
+  function isAuthed() { return sessionStorage.getItem(AUTH_KEY) === '1'; }
   function setView() {
-    if (token) {
-      loginForm.hidden = true;
-      panelBody.hidden = false;
-    } else {
-      loginForm.hidden = false;
-      panelBody.hidden = true;
-    }
-  }
-
-  async function loadLeads() {
-    if (!token) return;
-    clearAdminError();
-    try {
-      var r = await fetch(API + '/leads?range=' + encodeURIComponent(rangeSelect.value), {
-        headers: { Authorization: 'Bearer ' + token },
-      });
-      if (r.status === 401) {
-        token = '';
-        sessionStorage.removeItem(TOKEN_KEY);
-        setView();
-        throw new Error('Сессия завершена. Войдите снова.');
-      }
-      if (!r.ok) throw new Error('Не удалось загрузить заявки');
-      leadsCache = await r.json();
-      renderLeads();
-    } catch (err) {
-      showAdminError(err.message || 'Ошибка');
-    }
+    var authed = isAuthed();
+    loginForm.hidden = authed;
+    panelBody.hidden = !authed;
   }
 
   function renderLeads() {
+    var all = loadLeads();
+
+    // Фильтр по диапазону
+    var rangeVal = rangeSelect.value;
+    var rangeDays = rangeVal === 'all' ? null : parseInt(rangeVal, 10);
+    var filtered = isAuthed() && rangeDays ? all.filter(function (x) {
+      var diff = (Date.now() - new Date(x.created_at).getTime()) / (1000 * 60 * 60 * 24);
+      return diff <= rangeDays;
+    }) : all;
+
+    // Поиск
     var q = queryInput.value.trim().toLowerCase();
-    var filtered = leadsCache.filter(function (x) {
+    var shown = q ? filtered.filter(function (x) {
       return ((x.name || '') + ' ' + (x.phone || '') + ' ' + (x.occasion || '') + ' ' + (x.budget || '') + ' ' + (x.note || ''))
         .toLowerCase().indexOf(q) !== -1;
-    });
+    }) : filtered;
 
-    var total = leadsCache.length;
+    // KPI
+    var total = filtered.length;
     var todayStr = new Date().toDateString();
-    var today = leadsCache.filter(function (x) {
+    var today = filtered.filter(function (x) {
       return new Date(x.created_at).toDateString() === todayStr;
     }).length;
 
     var budgetsMap = {};
-    leadsCache.forEach(function (x) { budgetsMap[x.budget] = (budgetsMap[x.budget] || 0) + 1; });
-    var budgets = Object.entries(budgetsMap).sort(function (a, b) { return b[1] - a[1]; });
+    filtered.forEach(function (x) { budgetsMap[x.budget] = (budgetsMap[x.budget] || 0) + 1; });
+    var budgets = Object.keys(budgetsMap).map(function (k) { return [k, budgetsMap[k]]; })
+      .sort(function (a, b) { return b[1] - a[1]; });
 
     kpiTotal.textContent = total;
     kpiToday.textContent = today;
     kpiBudget.textContent = budgets.length ? budgets[0][0] : '—';
-    kpiRange.textContent = rangeSelect.value === 'all' ? 'Всё время' : rangeSelect.value + ' дней';
+    kpiRange.textContent = rangeVal === 'all' ? 'Всё время' : rangeVal + ' дней';
 
     // Аналитика
     analyticsRows.innerHTML = '';
@@ -175,7 +151,7 @@
 
     // Таблица
     leadTbody.innerHTML = '';
-    filtered.forEach(function (x) {
+    shown.forEach(function (x) {
       var tr = document.createElement('tr');
 
       var tdDate = document.createElement('td');
@@ -211,27 +187,29 @@
       leadTbody.appendChild(tr);
     });
 
-    leadEmpty.hidden = filtered.length > 0;
+    leadEmpty.hidden = shown.length > 0;
   }
 
-  async function removeLead(id) {
+  function removeLead(id) {
     if (!confirm('Удалить эту заявку?')) return;
-    clearAdminError();
-    var r = await fetch(API + '/leads/' + id, {
-      method: 'DELETE',
-      headers: { Authorization: 'Bearer ' + token },
-    });
-    if (r.ok) loadLeads();
-    else showAdminError('Не удалось удалить заявку');
+    var list = loadLeads().filter(function (x) { return x.id !== id; });
+    saveLeads(list);
+    renderLeads();
   }
 
-  async function exportCsv() {
-    clearAdminError();
-    var r = await fetch(API + '/leads/export', {
-      headers: { Authorization: 'Bearer ' + token },
+  function exportCsv() {
+    var list = loadLeads();
+    var header = ['Дата', 'Имя', 'Телефон', 'Повод', 'Бюджет', 'Пожелания'];
+    var rows = list.map(function (x) {
+      return [
+        new Date(x.created_at).toLocaleString('ru-RU'),
+        x.name, x.phone, x.occasion, x.budget, x.note
+      ].map(function (v) {
+        return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+      }).join(',');
     });
-    if (!r.ok) { showAdminError('Не удалось выгрузить CSV'); return; }
-    var blob = await r.blob();
+    var csv = '\uFEFF' + header.join(',') + '\n' + rows.join('\n');
+    var blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     var a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = 'sweet-omsk-zayavki.csv';
@@ -239,51 +217,39 @@
     URL.revokeObjectURL(a.href);
   }
 
-  // ---- Логин ----
-  loginForm.addEventListener('submit', async function (e) {
+  loginForm.addEventListener('submit', function (e) {
     e.preventDefault();
     loginError.hidden = true;
-    try {
-      var r = await fetch(API + '/admin/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: passwordInput.value }),
-      });
-      var data = await r.json().catch(function () { return {}; });
-      if (!r.ok) throw new Error(data.error || 'Не удалось войти');
-      token = data.token;
-      sessionStorage.setItem(TOKEN_KEY, token);
-      passwordInput.value = '';
-      setView();
-      loadLeads();
-    } catch (err) {
+    if (passwordInput.value !== ADMIN_PASSWORD) {
       loginError.hidden = false;
-      loginError.textContent = err.message;
+      loginError.textContent = 'Неверный пароль';
+      return;
     }
+    sessionStorage.setItem(AUTH_KEY, '1');
+    passwordInput.value = '';
+    setView();
+    renderLeads();
   });
 
   logoutBtn.addEventListener('click', function () {
-    token = '';
-    sessionStorage.removeItem(TOKEN_KEY);
+    sessionStorage.removeItem(AUTH_KEY);
     setView();
   });
 
-  rangeSelect.addEventListener('change', loadLeads);
+  rangeSelect.addEventListener('change', renderLeads);
   queryInput.addEventListener('input', renderLeads);
   exportBtn.addEventListener('click', exportCsv);
 
-  // ---- Открытие/закрытие панели ----
   function openAdmin() {
     backdrop.hidden = false;
     document.body.style.overflow = 'hidden';
     setView();
-    if (token) loadLeads();
+    if (isAuthed()) renderLeads();
     else passwordInput.focus();
   }
   function closeAdmin() {
     backdrop.hidden = true;
     document.body.style.overflow = '';
-    clearAdminError();
     loginError.hidden = true;
   }
   adminOpen.addEventListener('click', openAdmin);
